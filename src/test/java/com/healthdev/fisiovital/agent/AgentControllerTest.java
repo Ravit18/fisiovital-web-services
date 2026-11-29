@@ -468,6 +468,38 @@ class AgentControllerTest extends IntegrationTestBase {
     }
 
     @Test
+    void voice_kneePainOpensThePhysiotherapistsEvenIfTheModelForgetsTheScreen() throws Exception {
+        JsonNode physio = newPhysio("DEPORTIVA");
+        publishSlots(physio.get("token").asText(), todayPlusDays(2), "09:00", "10:00", 60);
+        String answer = structured("Te recomiendo a estos fisioterapeutas.");
+        when(chatModel.call(any(Prompt.class))).thenAnswer(call -> {
+            // La herramienta corre dentro de la llamada al modelo, en el mismo hilo.
+            tools.searchPhysiotherapists("DEPORTIVA");
+            return new ChatResponse(List.of(new Generation(new AssistantMessage(answer))));
+        });
+
+        askByVoice(newPatientToken(), "Me duele la rodilla")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action.page").value("PHYSIOTHERAPISTS"))
+                .andExpect(jsonPath("$.action.specialty").value("DEPORTIVA"));
+
+        // El siguiente mensaje no hereda la pantalla del anterior.
+        modelReplies("¡Con gusto!");
+        askByVoice(newPatientToken(), "Gracias").andExpect(jsonPath("$.action").doesNotExist());
+    }
+
+    @Test
+    void voice_kneePainOpensThePhysiotherapistsWithoutToolsAndAnEmergencyDoesNot() throws Exception {
+        modelReplies("¿Desde cuándo te duele?");
+
+        askByVoice(newPatientToken(), "Me duele la rodilla")
+                .andExpect(jsonPath("$.action.page").value("PHYSIOTHERAPISTS"));
+        askByVoice(newPatientToken(), "Tengo dolor en el pecho")
+                .andExpect(jsonPath("$.source").value("SAFETY"))
+                .andExpect(jsonPath("$.action").doesNotExist());
+    }
+
+    @Test
     void voice_toolsFindAPhysiotherapistByNameAndListTheirFreeSlots() throws Exception {
         JsonNode physio = signUpPhysio("Jorge Núñez " + uniq(), "jorge." + uniq() + "@correo.com", uniq(),
                 "COLUMNA_POSTURA", 9);
@@ -540,6 +572,13 @@ class AgentControllerTest extends IntegrationTestBase {
     private org.springframework.test.web.servlet.ResultActions ask(String token, Long conversationId,
                                                                    String message) throws Exception {
         return mockMvc.perform(authed(post("/api/v1/assistant/messages"), token).content(body(conversationId, message)));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions askByVoice(String token, String message)
+            throws Exception {
+        String content = objectMapper.createObjectNode().put("message", message).put("screen", "/patient/home")
+                .put("voice", true).toString();
+        return mockMvc.perform(authed(post("/api/v1/assistant/messages"), token).content(content));
     }
 
     private String body(Long conversationId, String message) {

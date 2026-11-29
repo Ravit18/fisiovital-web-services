@@ -1,5 +1,6 @@
 package com.healthdev.fisiovital.agent.tools;
 
+import com.healthdev.fisiovital.agent.screen.ScreenHint;
 import com.healthdev.fisiovital.service.AvailabilityService;
 import com.healthdev.fisiovital.service.ClinicalNoteService;
 import com.healthdev.fisiovital.service.BookingRules;
@@ -101,7 +102,11 @@ public class FisioVitalAgentTools {
         } catch (IllegalArgumentException e) {
             return List.of();
         }
-        return physiotherapistSearchService.search(parsed).items().stream()
+        var found = physiotherapistSearchService.search(parsed).items();
+        // El buscador solo muestra a quienes tienen horarios: si nadie de la especialidad tiene, se abre sin filtro.
+        ScreenHint.suggest("PHYSIOTHERAPISTS", null, null,
+                found.stream().anyMatch(p -> p.hasAvailability()) ? parsed.name() : null);
+        return found.stream()
                 .limit(SUGGESTED_PHYSIOS)
                 .map(p -> new PhysioOption(p.id(), p.fullName(), p.specialty(), p.yearsOfExperience(),
                         p.hasAvailability()))
@@ -116,12 +121,18 @@ public class FisioVitalAgentTools {
         if (wanted.isBlank()) {
             return List.of();
         }
-        return physiotherapistSearchService.search(null).items().stream()
+        List<PhysioOption> found = physiotherapistSearchService.search(null).items().stream()
                 .filter(p -> normalize(p.fullName()).contains(wanted))
                 .limit(5)
                 .map(p -> new PhysioOption(p.id(), p.fullName(), p.specialty(), p.yearsOfExperience(),
                         p.hasAvailability()))
                 .toList();
+        if (found.size() == 1) {
+            ScreenHint.suggest("PHYSIOTHERAPIST_PROFILE", found.get(0).id(), null, null);
+        } else if (!found.isEmpty()) {
+            ScreenHint.suggest("PHYSIOTHERAPISTS");
+        }
+        return found;
     }
 
     @Tool(description = "Horarios libres de un fisioterapeuta en un dia, sin necesidad de plan (solo para mostrarlos "
@@ -131,6 +142,7 @@ public class FisioVitalAgentTools {
             @ToolParam(description = "Fecha en formato AAAA-MM-DD") String date) {
         try {
             LocalDate day = LocalDate.parse(date);
+            ScreenHint.suggest("PHYSIOTHERAPIST_PROFILE", physiotherapistId, date, null);
             List<SlotResponseDTO> sameDay = availabilityService.findFreeSlots(physiotherapistId, day, day).slots()
                     .stream().filter(s -> s.startTime().toLocalDate().equals(day)).toList();
             return new SlotsResult(date, !sameDay.isEmpty(), toOptions(sameDay),
@@ -150,6 +162,7 @@ public class FisioVitalAgentTools {
     @Tool(description = "US19. Lista los planes de tratamiento ACTIVOS del paciente autenticado. Necesitas el "
             + "planId para consultar horarios y reservar.")
     public List<PlanOption> myActivePlans() {
+        ScreenHint.suggestIfEmpty("TREATMENT_PLANS");
         return treatmentPlanService.findMine().stream()
                 .filter(p -> "ACTIVE".equals(p.status()))
                 .map(this::toPlanOption)
@@ -173,11 +186,16 @@ public class FisioVitalAgentTools {
                     .filter(s -> s.startTime().toLocalDate().equals(day))
                     .filter(bookable)
                     .toList();
+            ScreenHint.suggest("PHYSIOTHERAPIST_PROFILE", physioId, date, null);
             if (!sameDay.isEmpty()) {
                 return new SlotsResult(date, true, toOptions(sameDay), null);
             }
             List<SlotResponseDTO> next = availabilityService.findFreeSlots(physioId, day.plusDays(1), null).slots()
                     .stream().filter(bookable).limit(OPTIONS_WHEN_DAY_IS_FULL).toList();
+            if (!next.isEmpty()) {
+                ScreenHint.suggest("PHYSIOTHERAPIST_PROFILE", physioId,
+                        next.get(0).startTime().toLocalDate().toString(), null);
+            }
             String message = Boolean.TRUE.equals(fullWeeks.get(BookingRules.weekStartOf(day)))
                     ? msg("plan.frequency.exceeded", plan.frequencyPerWeek())
                     : next.isEmpty() ? msg("slots.none") : null;
@@ -201,6 +219,8 @@ public class FisioVitalAgentTools {
                     .limit(NEAREST_OPTIONS)
                     .sorted(Comparator.comparing(SlotResponseDTO::startTime))
                     .toList();
+            ScreenHint.suggest("PHYSIOTHERAPIST_PROFILE", physioId, nearest.isEmpty() ? null
+                    : nearest.get(0).startTime().toLocalDate().toString(), null);
             boolean exactIsFree = nearest.stream().anyMatch(s -> s.startTime().equals(target));
             String message = nearest.isEmpty() ? msg("slots.none") : null;
             return new SlotsResult(dateTime, exactIsFree, toOptions(nearest), message);
@@ -230,6 +250,7 @@ public class FisioVitalAgentTools {
             TreatmentPlanResponseDTO plan = treatmentPlanService.create(new CreateTreatmentPlanRequestDTO(
                     physiotherapistId, reason.length() > 255 ? reason.substring(0, 255) : reason,
                     totalSessions, frequencyPerWeek));
+            ScreenHint.suggest("TREATMENT_PLANS");
             return new PlanResult(true, null, toPlanOption(plan));
         } catch (BusinessException e) {
             return new PlanResult(false, msg(e), null);
@@ -244,7 +265,9 @@ public class FisioVitalAgentTools {
             if (!isPatient()) {
                 return new ActionResult(false, msg("assistant.patient.only"), null);
             }
-            return new ActionResult(true, null, toSessionOption(treatmentPlanService.bookSession(planId, new BookSessionRequestDTO(slotId))));
+            SessionResponseDTO booked = treatmentPlanService.bookSession(planId, new BookSessionRequestDTO(slotId));
+            ScreenHint.suggest("APPOINTMENTS");
+            return new ActionResult(true, null, toSessionOption(booked));
         } catch (BusinessException e) {
             return new ActionResult(false, msg(e), null);
         }
@@ -253,6 +276,7 @@ public class FisioVitalAgentTools {
     @Tool(description = "US20. Sesiones reservadas y futuras del paciente autenticado. Si no tiene, devuelve "
             + "el mensaje que debes repetir al paciente.")
     public UpcomingResult myUpcomingSessions() {
+        ScreenHint.suggest("APPOINTMENTS");
         List<SessionOption> sessions = sessionService.upcomingForCurrentPatient().stream()
                 .map(this::toSessionOption)
                 .toList();
@@ -267,7 +291,9 @@ public class FisioVitalAgentTools {
             if (!isPatient()) {
                 return new ActionResult(false, msg("assistant.patient.only"), null);
             }
-            return new ActionResult(true, null, toSessionOption(sessionService.reschedule(sessionId, new RescheduleSessionRequestDTO(newSlotId))));
+            SessionResponseDTO moved = sessionService.reschedule(sessionId, new RescheduleSessionRequestDTO(newSlotId));
+            ScreenHint.suggest("APPOINTMENTS");
+            return new ActionResult(true, null, toSessionOption(moved));
         } catch (BusinessException e) {
             return new ActionResult(false, msg(e), null);
         }
@@ -282,6 +308,7 @@ public class FisioVitalAgentTools {
                 return new ActionResult(false, msg("assistant.patient.only"), null);
             }
             SessionResponseDTO cancelled = sessionService.cancel(sessionId);
+            ScreenHint.suggest("APPOINTMENTS");
             return new ActionResult(true, cancelled.lateChange() ? msg("assistant.cancel.late") : null,
                     toSessionOption(cancelled));
         } catch (BusinessException e) {
@@ -295,6 +322,7 @@ public class FisioVitalAgentTools {
         if (!isPatient()) {
             return List.of();
         }
+        ScreenHint.suggest("APPOINTMENT_HISTORY");
         return clinicalNoteService.findMine().stream()
                 .limit(20)
                 .map(n -> new NoteOption(n.physiotherapistName(), n.sessionNumber(),

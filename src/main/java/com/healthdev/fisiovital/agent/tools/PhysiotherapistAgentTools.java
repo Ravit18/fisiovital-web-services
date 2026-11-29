@@ -1,5 +1,6 @@
 package com.healthdev.fisiovital.agent.tools;
 
+import com.healthdev.fisiovital.agent.screen.ScreenHint;
 import com.healthdev.fisiovital.dto.request.CreateClinicalNoteRequestDTO;
 import com.healthdev.fisiovital.dto.request.PublishSlotsRequestDTO;
 import com.healthdev.fisiovital.dto.response.AgendaResponseDTO;
@@ -80,6 +81,7 @@ public class PhysiotherapistAgentTools {
         if (!isPhysiotherapist()) {
             return new AgendaResult(date, List.of(), msg("assistant.physio.only"));
         }
+        ScreenHint.suggest("AGENDA");
         try {
             LocalDate day = date == null || date.isBlank() ? null : LocalDate.parse(date.strip());
             AgendaResponseDTO agenda = sessionService.agenda(day);
@@ -103,6 +105,7 @@ public class PhysiotherapistAgentTools {
         if (!isPhysiotherapist()) {
             return new ToolResult(false, msg("assistant.physio.only"), null);
         }
+        ScreenHint.suggest("AVAILABILITY");
         LocalDate day;
         LocalTime start;
         LocalTime end;
@@ -153,6 +156,7 @@ public class PhysiotherapistAgentTools {
         if (!isPhysiotherapist()) {
             return List.of();
         }
+        ScreenHint.suggestIfEmpty("PATIENTS");
         String wanted = normalize(name);
         Map<Long, PatientOption> byPatient = new LinkedHashMap<>();
         treatmentPlanService.plansOfMyPatients().stream()
@@ -171,6 +175,7 @@ public class PhysiotherapistAgentTools {
         if (!isPhysiotherapist()) {
             return List.of();
         }
+        ScreenHint.suggest("PATIENTS");
         try {
             return clinicalNoteService.findByPatient(patientId).stream().limit(20).map(this::toNote).toList();
         } catch (RuntimeException e) {
@@ -184,6 +189,7 @@ public class PhysiotherapistAgentTools {
         if (!isPhysiotherapist()) {
             return List.of();
         }
+        ScreenHint.suggestIfEmpty("PATIENTS");
         return sessionService.upcomingOfPatientForCurrentPhysiotherapist(patientId).stream()
                 .map(this::toSession)
                 .toList();
@@ -203,6 +209,7 @@ public class PhysiotherapistAgentTools {
         if (text == null || text.isBlank() || text.length() > 1000) {
             return new ToolResult(false, msg("validation.clinical.note.size"), null);
         }
+        ScreenHint.suggest("PATIENTS");
         try {
             ClinicalNoteResponseDTO note = clinicalNoteService.create(patientId,
                     new CreateClinicalNoteRequestDTO(sessionId, text.strip()));
@@ -219,6 +226,7 @@ public class PhysiotherapistAgentTools {
         if (!isPhysiotherapist()) {
             return new ToolResult(false, msg("assistant.physio.only"), null);
         }
+        ScreenHint.suggest("AGENDA");
         try {
             return new ToolResult(true, null, toSession(treatmentPlanService.bookSessionForPatient(planId, slotId)));
         } catch (RuntimeException e) {
@@ -235,6 +243,7 @@ public class PhysiotherapistAgentTools {
         if (!isPhysiotherapist()) {
             return new ToolResult(false, msg("assistant.physio.only"), null);
         }
+        ScreenHint.suggest("AGENDA");
         try {
             return new ToolResult(true, null,
                     toSession(sessionService.rescheduleForPhysiotherapist(sessionId, newSlotId)));
