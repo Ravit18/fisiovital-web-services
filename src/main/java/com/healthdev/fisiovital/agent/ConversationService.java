@@ -37,10 +37,12 @@ public class ConversationService {
         return chatMessageRepository.findByConversationIdOrderByCreatedAtAscIdAsc(conversation.getId()).stream()
                 .map(m -> {
                     ChoicesLine.Parsed parsed = m.getSender() == MessageSender.ASSISTANT
-                            ? ChoicesLine.parse(m.getContent()) : new ChoicesLine.Parsed(m.getContent(), List.of());
+                            ? ChoicesLine.parseClean(m.getContent()) : new ChoicesLine.Parsed(m.getContent(), List.of());
                     return new ConversationMessage(m.getId(), m.getSender().name(), parsed.text(), parsed.choices(),
                             m.getCreatedAt());
                 })
+                // Respuestas antiguas que solo tenian texto interno.
+                .filter(m -> !m.content().isBlank())
                 .toList();
     }
 

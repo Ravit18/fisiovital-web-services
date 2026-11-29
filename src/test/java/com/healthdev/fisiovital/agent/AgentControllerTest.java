@@ -53,6 +53,9 @@ class AgentControllerTest extends IntegrationTestBase {
     @Autowired
     private FisioVitalAgentTools tools;
 
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
     @AfterEach
     void clearContext() {
         SecurityContextHolder.clearContext();
@@ -427,6 +430,54 @@ class AgentControllerTest extends IntegrationTestBase {
                 .andExpect(jsonPath("$[1].content").value("Estos son los horarios libres del jueves."))
                 .andExpect(jsonPath("$[1].choices[1]").value("jue 27/11 · 11:00"))
                 .andExpect(jsonPath("$[0].choices.length()").value(0));
+    }
+
+    // ---------- Nunca se muestra texto interno ----------
+
+    @Test
+    void internalText_anActionWithoutReplyGetsAFixedMessageInTheChatAndInTheHistory() throws Exception {
+        String raw = "{\"choices\": [], \"action\": {\"page\": \"TREATMENT_PLANS\"}}";
+        String token = newPatientToken();
+        rawModelReplies(raw);
+
+        askByVoice(token, "y ahora")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value("Listo, te dejé la información en pantalla."))
+                .andExpect(jsonPath("$.action.page").value("TREATMENT_PLANS"));
+        long id = json(ask(token, null, "y ahora")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value(org.hamcrest.Matchers.startsWith("No pude mostrar")))
+                .andReturn()).get("conversationId").asLong();
+
+        mockMvc.perform(authed(get("/api/v1/assistant/conversations/" + id + "/messages"), token))
+                .andExpect(jsonPath("$[1].content").value(org.hamcrest.Matchers.startsWith("No pude mostrar")));
+    }
+
+    @Test
+    void internalText_savedInOldChatsIsNeitherShownNorSentBackToTheModel() throws Exception {
+        String token = newPatientToken();
+        modelReplies("Hola.");
+        long id = json(ask(token, null, "Hola").andReturn()).get("conversationId").asLong();
+        jdbc.update("update chat_messages set content = ? where conversation_id = ? and sender = 'ASSISTANT'",
+                "{\"reply\": \"Respuesta antigua.\", \"action\": {\"page\": \"HO", id);
+
+        mockMvc.perform(authed(get("/api/v1/assistant/conversations/" + id + "/messages"), token))
+                .andExpect(jsonPath("$[1].content").value("Respuesta antigua."));
+        ask(token, id, "Gracias").andExpect(status().isOk());
+
+        assertThat(lastPrompt().getInstructions())
+                .filteredOn(m -> m.getMessageType() == MessageType.ASSISTANT)
+                .extracting(Message::getText).containsExactly("Respuesta antigua.");
+
+        jdbc.update("update chat_messages set content = ? where conversation_id = ? and sender = 'ASSISTANT'",
+                "{\"action\": {\"page\": \"HOME\"}}", id);
+        mockMvc.perform(authed(get("/api/v1/assistant/conversations/" + id + "/messages"), token))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].sender").value("USER"))
+                .andExpect(jsonPath("$[1].sender").value("USER"));
+        ask(token, id, "¿Sigues ahí?").andExpect(status().isOk());
+        assertThat(lastPrompt().getInstructions())
+                .noneMatch(m -> m.getMessageType() == MessageType.ASSISTANT);
     }
 
     @Test
