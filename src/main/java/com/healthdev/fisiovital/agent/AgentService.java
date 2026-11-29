@@ -25,6 +25,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Service;
 
@@ -52,6 +53,7 @@ public class AgentService {
     private final PhysiotherapistRepository physiotherapistRepository;
     private final CurrentUserProvider currentUser;
     private final AgentMapper agentMapper;
+    private final MessageSource messageSource;
     private final boolean configured;
 
     /** El ChatClient (con memoria, guardrail y RAG como advisors) se arma en AgentConfig. */
@@ -59,7 +61,7 @@ public class AgentService {
                         PhysiotherapistAgentTools physiotherapistTools,
                         ConversationRepository conversationRepository, UserRepository userRepository,
                         PatientRepository patientRepository, PhysiotherapistRepository physiotherapistRepository,
-                        CurrentUserProvider currentUser, AgentMapper agentMapper,
+                        CurrentUserProvider currentUser, AgentMapper agentMapper, MessageSource messageSource,
                         @Value("${app.ai.gemini.api-key:}") String apiKey) {
         this.chatClient = chatClient;
         this.guardrails = guardrails;
@@ -71,6 +73,7 @@ public class AgentService {
         this.physiotherapistRepository = physiotherapistRepository;
         this.currentUser = currentUser;
         this.agentMapper = agentMapper;
+        this.messageSource = messageSource;
         this.configured = !apiKey.isBlank();
     }
 
@@ -93,11 +96,11 @@ public class AgentService {
         } finally {
             ScreenHint.clear();
         }
-        String reply = replyOf(response.entity());
         String source = GuardrailAdvisor.SAFETY.equals(sourceOf(response.response())) ? "SAFETY" : "AI";
         boolean fixed = "SAFETY".equals(source) || response.entity() == null;
         java.util.List<String> choices = fixed ? java.util.List.of() : response.entity().cleanChoices();
         AgentAction action = fixed ? null : screenOf(request, principal.role(), response.entity().action(), hint);
+        String reply = replyOf(response.entity(), action != null && Boolean.TRUE.equals(request.voice()));
         return agentMapper.toResponse(conversation, reply, source, choices, action);
     }
 
@@ -205,10 +208,19 @@ public class AgentService {
         return response == null ? null : response.getMetadata().get(GuardrailAdvisor.SOURCE_KEY);
     }
 
-    private String replyOf(AgentAnswer answer) {
-        String content = answer == null ? null : answer.reply();
-        if (content == null || content.isBlank()) {
+    /**
+     * Si el modelo no escribio nada legible se usa un mensaje fijo. No se le vuelve a preguntar: sus herramientas ya
+     * se ejecutaron y podria repetir una reserva.
+     */
+    private String replyOf(AgentAnswer answer, boolean opensScreen) {
+        if (answer == null) {
             throw BusinessException.unavailable("assistant.unavailable");
+        }
+        String content = answer.reply();
+        if (content == null || content.isBlank()) {
+            log.warn("El asistente respondio sin texto legible (abre pantalla: {})", opensScreen);
+            return messageSource.getMessage(opensScreen ? "assistant.reply.screen" : "assistant.reply.unreadable",
+                    null, LocaleContextHolder.getLocale());
         }
         return content.trim();
     }
