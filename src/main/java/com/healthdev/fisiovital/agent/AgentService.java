@@ -2,14 +2,18 @@ package com.healthdev.fisiovital.agent;
 
 import com.healthdev.fisiovital.agent.advisor.AgentGuardrails;
 import com.healthdev.fisiovital.agent.advisor.GuardrailAdvisor;
+import com.healthdev.fisiovital.agent.dto.AgentAction;
 import com.healthdev.fisiovital.agent.dto.AgentAnswer;
 import com.healthdev.fisiovital.agent.dto.ChatRequest;
 import com.healthdev.fisiovital.agent.dto.ChatResponse;
+import com.healthdev.fisiovital.agent.screen.ScreenHint;
+import com.healthdev.fisiovital.agent.screen.ScreenIntent;
 import com.healthdev.fisiovital.agent.tools.FisioVitalAgentTools;
 import com.healthdev.fisiovital.agent.tools.PhysiotherapistAgentTools;
 import com.healthdev.fisiovital.exception.BusinessException;
 import com.healthdev.fisiovital.model.Conversation;
 import com.healthdev.fisiovital.model.Role;
+import com.healthdev.fisiovital.model.Specialty;
 import com.healthdev.fisiovital.repository.ConversationRepository;
 import com.healthdev.fisiovital.repository.PatientRepository;
 import com.healthdev.fisiovital.repository.PhysiotherapistRepository;
@@ -25,6 +29,9 @@ import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * US17-US20 - Asistente conversacional con Spring AI y Google Gemini. Aplica primero las reglas de
@@ -76,13 +83,21 @@ public class AgentService {
 
         Conversation conversation = resolveConversation(request.conversationId(), principal.userId(),
                 request.message());
-        ResponseEntity<org.springframework.ai.chat.model.ChatResponse, AgentAnswer> response = callModel(principal.role(),
-                fullNameOf(principal), conversation.getId(), request.message(), contextOf(request));
+        ResponseEntity<org.springframework.ai.chat.model.ChatResponse, AgentAnswer> response;
+        AgentAction hint;
+        ScreenHint.start();
+        try {
+            response = callModel(principal.role(), fullNameOf(principal), conversation.getId(), request.message(),
+                    contextOf(request));
+            hint = ScreenHint.current();
+        } finally {
+            ScreenHint.clear();
+        }
         String reply = replyOf(response.entity());
         String source = GuardrailAdvisor.SAFETY.equals(sourceOf(response.response())) ? "SAFETY" : "AI";
         boolean fixed = "SAFETY".equals(source) || response.entity() == null;
         java.util.List<String> choices = fixed ? java.util.List.of() : response.entity().cleanChoices();
-        com.healthdev.fisiovital.agent.dto.AgentAction action = fixed ? null : validAction(response.entity().action());
+        AgentAction action = fixed ? null : screenOf(request, principal.role(), response.entity().action(), hint);
         return agentMapper.toResponse(conversation, reply, source, choices, action);
     }
 
@@ -108,28 +123,58 @@ public class AgentService {
         }
         if (Boolean.TRUE.equals(request.voice())) {
             context.append("\n# CANAL DE VOZ\nTu respuesta se lee en voz alta: maximo 2 frases cortas, sin listas ni "
-                    + "simbolos. Si abres una pantalla, dilo con naturalidad (\"Te deje en pantalla...\").\n");
+                    + "simbolos. Acompana la respuesta con la pantalla que le sirva al usuario (action), aunque no "
+                    + "pida verla, y dilo con naturalidad (\"Te deje en pantalla...\").\n");
         }
         return context.toString();
     }
 
-    /** Solo pantallas conocidas; una pagina inventada por el modelo se descarta. */
-    static com.healthdev.fisiovital.agent.dto.AgentAction validAction(com.healthdev.fisiovital.agent.dto.AgentAction a) {
-        if (a == null || a.page() == null || !PAGES.contains(a.page().strip().toUpperCase(java.util.Locale.ROOT))) {
+    /**
+     * Pantalla que se abre: la del modelo si es valida; si falta, en el canal de voz (el unico que abre pantallas) se
+     * usa la de las herramientas de este mensaje y, si no hubo, la que se deduce de lo que dijo el usuario.
+     */
+    static AgentAction screenOf(ChatRequest request, Role role, AgentAction fromModel, AgentAction hint) {
+        AgentAction action = validAction(fromModel, role);
+        if (!Boolean.TRUE.equals(request.voice())) {
+            return action;
+        }
+        AgentAction fromTools = validAction(hint, role);
+        if (action == null) {
+            return fromTools != null ? fromTools : ScreenIntent.of(request.message(), role);
+        }
+        if (fromTools == null || !fromTools.page().equals(action.page())) {
+            return action;
+        }
+        // Misma pantalla: los datos de la herramienta son los reales y completan los que el modelo omitio.
+        if ("PHYSIOTHERAPISTS".equals(action.page())) {
+            return fromTools;
+        }
+        boolean sameProfile = action.physiotherapistId() != null
+                && action.physiotherapistId().equals(fromTools.physiotherapistId());
+        return sameProfile && action.date() == null ? fromTools : action;
+    }
+
+    /** Solo pantallas del rol; una pagina inventada por el modelo se descarta. */
+    static AgentAction validAction(AgentAction a, Role role) {
+        if (a == null || a.page() == null) {
             return null;
         }
-        String page = a.page().strip().toUpperCase(java.util.Locale.ROOT);
-        if ("PHYSIOTHERAPIST_PROFILE".equals(page) && a.physiotherapistId() == null) {
+        String page = a.page().strip().toUpperCase(Locale.ROOT);
+        if (!(role == Role.PATIENT ? PATIENT_PAGES : PHYSIOTHERAPIST_PAGES).contains(page)
+                || ("PHYSIOTHERAPIST_PROFILE".equals(page) && a.physiotherapistId() == null)) {
             return null;
         }
         String date = a.date() != null && a.date().matches("\\d{4}-\\d{2}-\\d{2}") ? a.date() : null;
-        String specialty = a.specialty() != null && a.specialty().matches("[A-Z_]{3,30}") ? a.specialty() : null;
-        return new com.healthdev.fisiovital.agent.dto.AgentAction(page, a.physiotherapistId(), date, specialty);
+        String wanted = a.specialty() == null ? "" : a.specialty().strip().toUpperCase(Locale.ROOT);
+        String specialty = Arrays.stream(Specialty.values()).map(Enum::name).filter(wanted::equals)
+                .findFirst().orElse(null);
+        return new AgentAction(page, a.physiotherapistId(), date, specialty);
     }
 
-    static final java.util.Set<String> PAGES = java.util.Set.of("HOME", "PHYSIOTHERAPISTS", "PHYSIOTHERAPIST_PROFILE",
-            "APPOINTMENTS", "APPOINTMENT_HISTORY", "TREATMENT_PLANS", "NOTIFICATIONS", "ASSISTANT", "AGENDA",
-            "AVAILABILITY", "PATIENTS");
+    static final Set<String> PATIENT_PAGES = Set.of("HOME", "PHYSIOTHERAPISTS", "PHYSIOTHERAPIST_PROFILE",
+            "APPOINTMENTS", "APPOINTMENT_HISTORY", "TREATMENT_PLANS", "NOTIFICATIONS", "ASSISTANT");
+    static final Set<String> PHYSIOTHERAPIST_PAGES = Set.of("HOME", "AGENDA", "AVAILABILITY", "PATIENTS",
+            "NOTIFICATIONS", "ASSISTANT");
 
     private String fullNameOf(UserPrincipal principal) {
         return principal.role() == Role.PATIENT

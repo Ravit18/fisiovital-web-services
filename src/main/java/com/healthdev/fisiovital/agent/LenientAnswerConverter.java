@@ -64,15 +64,29 @@ class LenientAnswerConverter implements StructuredOutputConverter<AgentAnswer> {
                     }
                 });
             }
-            AgentAction action = null;
-            JsonNode actionNode = root.get("action");
-            if (actionNode != null && actionNode.isObject()) {
-                action = TOLERANT.treeToValue(actionNode, AgentAction.class);
-            }
+            AgentAction action = actionOf(root.get("action"));
             return new AgentAnswer(reply.asText(), choices, action);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** Una accion mal escrita (solo el nombre de la pantalla, un id que no es numero) no hace perder la respuesta. */
+    private static AgentAction actionOf(JsonNode node) {
+        if (node != null && node.isTextual()) {
+            return new AgentAction(node.asText(), null, null, null);
+        }
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        String id = textOf(node, "physiotherapistId");
+        return new AgentAction(textOf(node, "page"), id != null && id.matches("\\d{1,18}") ? Long.valueOf(id) : null,
+                textOf(node, "date"), textOf(node, "specialty"));
+    }
+
+    private static String textOf(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value == null || value.isNull() || !value.isValueNode() ? null : value.asText().strip();
     }
 
     @Override
