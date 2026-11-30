@@ -113,7 +113,7 @@ public class PhysiotherapistAgentTools {
         LocalTime start;
         LocalTime end;
         try {
-            day = LocalDate.parse(date.strip());
+            day = UpcomingDate.parse(date);
             start = LocalTime.parse(startTime.strip());
             end = LocalTime.parse(endTime.strip());
         } catch (RuntimeException e) {
