@@ -27,8 +27,8 @@ public class GeminiSpeechGenerator implements SpeechGenerator {
      */
     private static final Pattern RATE = Pattern.compile("rate=(\\d+)");
     private static final int DEFAULT_RATE = 24_000;
-    /** Voz de respaldo (calida, de la lista oficial) si Gemini rechaza la configurada. */
-    static final String FALLBACK_VOICE = "Sulafat";
+    /** Voz de respaldo (masculina, de la lista oficial) si Gemini rechaza la configurada. */
+    static final String FALLBACK_VOICE = "Charon";
 
     private final Client client;
     private final String model;

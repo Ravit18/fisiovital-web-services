@@ -1,17 +1,18 @@
 package com.healthdev.fisiovital.agent.memory;
 
+import com.healthdev.fisiovital.agent.answer.AnswerReader;
+import com.healthdev.fisiovital.agent.dto.AgentAnswer;
 import com.healthdev.fisiovital.model.ChatMessage;
 import com.healthdev.fisiovital.model.Conversation;
 import com.healthdev.fisiovital.model.MessageSender;
 import com.healthdev.fisiovital.repository.ChatMessageRepository;
 import com.healthdev.fisiovital.repository.ConversationRepository;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
@@ -28,15 +29,16 @@ import java.util.List;
 public class DatabaseChatMemory implements ChatMemory {
 
     static final int WINDOW = 20;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final ConversationRepository conversationRepository;
     private final ChatMessageRepository chatMessageRepository;
+    private final MessageSource messageSource;
 
     public DatabaseChatMemory(ConversationRepository conversationRepository,
-                              ChatMessageRepository chatMessageRepository) {
+                              ChatMessageRepository chatMessageRepository, MessageSource messageSource) {
         this.conversationRepository = conversationRepository;
         this.chatMessageRepository = chatMessageRepository;
+        this.messageSource = messageSource;
     }
 
     @Override
@@ -59,28 +61,21 @@ public class DatabaseChatMemory implements ChatMemory {
     /**
      * El modelo responde con salida estructurada ({"reply": "...", "choices": [...]}); en el historial se guarda
      * el texto y, si ofrecio opciones, una linea final "[opciones: a | b]" para que el modelo recuerde que
-     * ofrecio y el historial pueda volver a mostrarlas.
+     * ofrecio y el historial pueda volver a mostrarlas. Nunca se guarda el texto crudo: el modelo lo volveria a
+     * leer en el siguiente mensaje y lo copiaria.
      */
-    private static String storedReply(String text) {
-        try {
-            JsonNode root = MAPPER.readTree(text);
-            JsonNode reply = root.get("reply");
-            if (reply == null || !reply.isTextual()) {
-                return text;
-            }
-            List<String> choices = new ArrayList<>();
-            JsonNode options = root.get("choices");
-            if (options != null && options.isArray()) {
-                options.forEach(o -> {
-                    if (o.isTextual() && !o.asText().isBlank()) {
-                        choices.add(o.asText().strip().replace("|", "/"));
-                    }
-                });
-            }
-            return choices.isEmpty() ? reply.asText() : reply.asText() + ChoicesLine.format(choices);
-        } catch (JsonProcessingException e) {
-            return text;
-        }
+    private String storedReply(String text) {
+        AgentAnswer answer = AnswerReader.read(text);
+        String reply = answer.reply().isEmpty()
+                ? messageSource.getMessage("assistant.reply.unreadable", null, LocaleContextHolder.getLocale())
+                : answer.reply();
+        return withChoices(reply, answer.choices());
+    }
+
+    private static String withChoices(String reply, List<String> choices) {
+        List<String> options = choices == null ? List.of() : choices.stream()
+                .filter(c -> !c.isBlank()).map(c -> c.strip().replace("|", "/")).toList();
+        return options.isEmpty() ? reply : reply + ChoicesLine.format(options);
     }
 
     @Override
@@ -90,8 +85,14 @@ public class DatabaseChatMemory implements ChatMemory {
         List<Message> messages = new ArrayList<>();
         for (int i = latest.size() - 1; i >= 0; i--) {
             ChatMessage m = latest.get(i);
-            messages.add(m.getSender() == MessageSender.USER
-                    ? new UserMessage(m.getContent()) : new AssistantMessage(m.getContent()));
+            if (m.getSender() == MessageSender.USER) {
+                messages.add(new UserMessage(m.getContent()));
+                continue;
+            }
+            ChoicesLine.Parsed stored = ChoicesLine.parseClean(m.getContent());
+            if (!stored.text().isEmpty()) {
+                messages.add(new AssistantMessage(withChoices(stored.text(), stored.choices())));
+            }
         }
         return messages;
     }

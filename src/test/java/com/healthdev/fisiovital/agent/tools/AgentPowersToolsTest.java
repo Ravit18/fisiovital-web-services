@@ -1,6 +1,7 @@
 package com.healthdev.fisiovital.agent.tools;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.healthdev.fisiovital.agent.screen.ScreenHint;
 import com.healthdev.fisiovital.IntegrationTestBase;
 import com.healthdev.fisiovital.model.Role;
 import com.healthdev.fisiovital.security.UserPrincipal;
@@ -33,6 +34,7 @@ class AgentPowersToolsTest extends IntegrationTestBase {
 
     @AfterEach
     void clearContext() {
+        ScreenHint.clear();
         SecurityContextHolder.clearContext();
         LocaleContextHolder.resetLocaleContext();
     }
@@ -56,6 +58,72 @@ class AgentPowersToolsTest extends IntegrationTestBase {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                 principal, null, List.of(new SimpleGrantedAuthority("ROLE_" + role.name()))));
         LocaleContextHolder.setLocale(ES);
+    }
+
+    // ---------- Pantallas ----------
+
+    private static String pageAfter(Runnable tool) {
+        ScreenHint.start();
+        tool.run();
+        return ScreenHint.current() == null ? null : ScreenHint.current().page();
+    }
+
+    @Test
+    void patientToolsSuggestTheirScreen() throws Exception {
+        Clinic c = clinic(5);
+        long physioId = c.physio().get("profileId").asLong();
+        actAs(c.patient(), Role.PATIENT);
+
+        assertThat(pageAfter(() -> patientTools.searchPhysiotherapists("DEPORTIVA"))).isEqualTo("PHYSIOTHERAPISTS");
+        assertThat(pageAfter(() -> patientTools.findPhysiotherapistsByName(c.physio().get("fullName").asText())))
+                .isEqualTo("PHYSIOTHERAPIST_PROFILE");
+        assertThat(ScreenHint.current().physiotherapistId()).isEqualTo(physioId);
+        assertThat(pageAfter(() -> patientTools.physiotherapistFreeSlots(physioId, todayPlusDays(5))))
+                .isEqualTo("PHYSIOTHERAPIST_PROFILE");
+        assertThat(ScreenHint.current().date()).isEqualTo(todayPlusDays(5));
+        // Sin horarios ese dia, se abre en el primero que se le ofrece.
+        assertThat(pageAfter(() -> patientTools.freeSlotsOnDate(c.planId(), todayPlusDays(4))))
+                .isEqualTo("PHYSIOTHERAPIST_PROFILE");
+        assertThat(ScreenHint.current().date()).isEqualTo(todayPlusDays(5));
+        assertThat(pageAfter(patientTools::myActivePlans)).isEqualTo("TREATMENT_PLANS");
+        assertThat(pageAfter(patientTools::myUpcomingSessions)).isEqualTo("APPOINTMENTS");
+        assertThat(pageAfter(patientTools::myClinicalHistory)).isEqualTo("APPOINTMENT_HISTORY");
+        assertThat(pageAfter(() -> {
+            patientTools.freeSlotsOnDate(c.planId(), todayPlusDays(5));
+            patientTools.myActivePlans();
+            patientTools.bookSession(c.planId(), c.slotIds().get(0));
+        })).isEqualTo("APPOINTMENTS");
+        assertThat(pageAfter(() -> patientTools.bookSession(c.planId(), c.slotIds().get(0)))).isNull();
+    }
+
+    @Test
+    void physiotherapistToolsSuggestTheirScreen() throws Exception {
+        Clinic c = clinic(6);
+        long patientId = c.patient().get("profileId").asLong();
+        actAs(c.physio(), Role.PHYSIOTHERAPIST);
+
+        assertThat(pageAfter(() -> physioTools.myAgenda(todayPlusDays(6)))).isEqualTo("AGENDA");
+        assertThat(pageAfter(() -> physioTools.findMyPatients("Rosa"))).isEqualTo("PATIENTS");
+        assertThat(pageAfter(() -> physioTools.patientClinicalHistory(patientId))).isEqualTo("PATIENTS");
+        assertThat(pageAfter(() -> physioTools.publishAvailability(todayPlusDays(7), "09:00", "10:00")))
+                .isEqualTo("AVAILABILITY");
+        assertThat(pageAfter(() -> {
+            physioTools.findMyPatients("Rosa");
+            physioTools.bookSessionForPatient(c.planId(), c.slotIds().get(0));
+        })).isEqualTo("AGENDA");
+    }
+
+    @Test
+    void searchOpensWithoutFilterWhenNobodyOfThatSpecialtyHasSlots() throws Exception {
+        actAs(clinic(3).patient(), Role.PATIENT);
+        ScreenHint.start();
+
+        List<FisioVitalAgentTools.PhysioOption> found = patientTools.searchPhysiotherapists("NEUROLOGICA");
+
+        assertThat(ScreenHint.current().page()).isEqualTo("PHYSIOTHERAPISTS");
+        if (found.stream().noneMatch(FisioVitalAgentTools.PhysioOption::hasAvailability)) {
+            assertThat(ScreenHint.current().specialty()).isNull();
+        }
     }
 
     // ---------- Paciente ----------
@@ -178,5 +246,30 @@ class AgentPowersToolsTest extends IntegrationTestBase {
 
         assertThat(physioTools.publishAvailability(todayPlusDays(7), "09:00", "10:00").success()).isFalse();
         assertThat(physioTools.myAgenda(null).items()).isEmpty();
+    }
+
+    @Test
+    void physiotherapistToolsOpenTheExactDayAndRecord() throws Exception {
+        Clinic c = clinic(5);
+        long patientId = c.patient().get("profileId").asLong();
+        String name = c.patient().get("fullName").asText();
+        actAs(c.physio(), Role.PHYSIOTHERAPIST);
+
+        assertThat(pageAfter(() -> physioTools.myAgenda(todayPlusDays(5)))).isEqualTo("AGENDA");
+        assertThat(ScreenHint.current().date()).isEqualTo(todayPlusDays(5));
+        assertThat(pageAfter(() -> physioTools.findMyPatients(name))).isEqualTo("PATIENTS");
+        assertThat(ScreenHint.current().patientName()).isEqualTo(name);
+        pageAfter(() -> physioTools.findMyPatients(""));
+        assertThat(ScreenHint.current().patientName()).isNull();
+        pageAfter(() -> physioTools.patientClinicalHistory(patientId));
+        assertThat(ScreenHint.current().patientName()).isEqualTo(name);
+        assertThat(pageAfter(() -> physioTools.bookSessionForPatient(c.planId(), c.slotIds().get(0)))).isEqualTo("AGENDA");
+        assertThat(ScreenHint.current().date()).isEqualTo(todayPlusDays(5));
+
+        // Un fisioterapeuta que no lo trata no obtiene su nombre.
+        actAs(newPhysio("DEPORTIVA"), Role.PHYSIOTHERAPIST);
+        pageAfter(() -> physioTools.patientClinicalHistory(patientId));
+        assertThat(ScreenHint.current().patientName()).isNull();
+        ScreenHint.clear();
     }
 }
