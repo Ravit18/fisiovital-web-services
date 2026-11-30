@@ -76,4 +76,41 @@ class AgentScreenTest {
         assertThat(AgentService.validAction(new AgentAction("PHYSIOTHERAPISTS", null, null, "RODILLA"), Role.PATIENT)
                 .specialty()).isNull();
     }
+
+    @Test
+    void sayingNoKeepsTheScreenEvenIfTheModelOrTheToolsOpenOne() {
+        assertThat(AgentService.screenOf(voice("no quiero ver a los doctores"), Role.PATIENT, page("PHYSIOTHERAPISTS"),
+                page("PHYSIOTHERAPISTS"))).isNull();
+        assertThat(AgentService.contextOf(voice("no quiero ver a los doctores"))).contains("# SIN CAMBIO DE PANTALLA");
+        assertThat(AgentService.contextOf(voice("muéstrame mis citas"))).doesNotContain("# SIN CAMBIO DE PANTALLA");
+    }
+
+    @Test
+    void aSpecificPhysiotherapistWinsOverTheList() {
+        AgentAction profile = new AgentAction("PHYSIOTHERAPIST_PROFILE", 1L, null, null);
+
+        assertThat(AgentService.screenOf(voice("muéstrame a Mariana"), Role.PATIENT, page("PHYSIOTHERAPISTS"), profile))
+                .isEqualTo(profile);
+        assertThat(AgentService.screenOf(voice("mis citas"), Role.PATIENT, page("APPOINTMENTS"), profile).page())
+                .isEqualTo("APPOINTMENTS");
+    }
+
+    @Test
+    void theAgendaOpensOnItsDayAndPatientsOnTheRecord() {
+        AgentAction day = new AgentAction("AGENDA", null, "2026-12-03", null);
+        AgentAction record = new AgentAction("PATIENTS", null, null, null, "Carlos Mendoza");
+
+        assertThat(AgentService.screenOf(voice("hola"), Role.PHYSIOTHERAPIST, page("AGENDA"), day)).isEqualTo(day);
+        assertThat(AgentService.screenOf(voice("hola"), Role.PHYSIOTHERAPIST, page("PATIENTS"), record)).isEqualTo(record);
+        assertThat(AgentService.screenOf(voice("hola"), Role.PHYSIOTHERAPIST, page("PATIENTS"), page("PATIENTS"))
+                .patientName()).isNull();
+    }
+
+    @Test
+    void theOpenRecordReachesTheModelDecoded() {
+        assertThat(AgentService.contextOf(new ChatRequest(null, "sigue",
+                "/physiotherapist/patients?patient=Sof%C3%ADa%20Huam%C3%A1n", true))).contains("patient=Sofía Huamán");
+        assertThat(AgentService.contextOf(new ChatRequest(null, "sigue", "/patient/home?x=%", true)))
+                .contains("/patient/home");
+    }
 }

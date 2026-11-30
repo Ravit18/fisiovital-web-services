@@ -38,13 +38,26 @@ public final class AnswerReader {
     private static final Pattern OPTIONS = Pattern.compile("(?i)\\[opciones:\\s*([^\\]]*)]?");
 
     private static final Pattern THOUGHTS = Pattern.compile("(?is)<(think|thinking|thought)>.*?(?:</\\1>|$)");
+    /** Marca de turno con su rol ("assistant", "model"): sin esto el rol quedaba como texto. */
+    private static final Pattern TURN = Pattern.compile("(?i)<\\|?(?:im_start|start_of_turn|start_header_id)\\|?>"
+            + "\\s*(?:(?:assistant|model|user|system)\\b)?");
+    /** Letra escrita con su codigo hexadecimal por un doble escape del modelo. */
+    private static final Pattern ESCAPED_CHAR = Pattern.compile("\\\\[u]([0-9A-Fa-f]{4})");
+    /** Campos pegados a la respuesta en la misma linea (action: null, choices: []). */
+    private static final Pattern INLINE_FIELD = Pattern.compile(
+            "(?i)[,;]?\\s*[\"']?\\b(?:action|choices)[\"']?\\s*[:=]\\s*(?:null\\b|none\\b|\\[[^\\]\\n]*]?)");
+    /** Dice un id interno dentro de una frase ("el ID de Jorge es el 2"). */
+    private static final Pattern ID_SENTENCE = Pattern.compile("(?i)\\b(?:id|identificador)\\b[^.!?\\n]{0,60}\\d");
+    /** Ocupa el lugar de un token oculto para quitar toda la frase, no solo el token. */
+    private static final String HIDDEN = String.valueOf((char) 0xE000);
     private static final Pattern TAGS = Pattern.compile("</?[A-Za-z_|][^<>\\n]{0,60}>");
     private static final Pattern FENCES = Pattern.compile("```[A-Za-z_]*");
     private static final Pattern JSON_OBJECT = Pattern.compile("\\{[^{}]*}");
     private static final Pattern OPEN_JSON = Pattern.compile("(?s)\\{[^{]*[\"':].*$");
-    private static final Pattern JSON_LIST = Pattern.compile("\\[\\s*(?:\"[^\"\\n]*\"\\s*,?\\s*)*]");
+    private static final Pattern JSON_LIST = Pattern.compile(
+            "\\[\\s*(?:(?:\"[^\"\\n]*\"|'[^'\\n]*')\\s*,?\\s*)*]");
     private static final Pattern KEY_LINE = Pattern.compile(
-            "(?im)^[ \\t]*[\"']?(?:action|choices|page|specialty|tool_code|tool_call|function_call)[\"']?[ \\t]*[:=].*$");
+            "(?im)^[ \\t]*[\"']?(?:action|choices|page|specialty|diagnosis|preferences|tool_code|tool_call|function_call)[\"']?[ \\t]*[:=].*$");
     private static final Pattern REPLY_LABEL = Pattern.compile("(?i)^\\s*[\"']?reply[\"']?\\s*[:=]\\s*\"?");
     /** Cadenas largas sin espacios (tokens de sesion, firmas, base64): ninguna palabra llega a 32 letras. */
     private static final Pattern OPAQUE = Pattern.compile("\\beyJ[\\w-]+\\.[\\w-]+(?:\\.[\\w-]+)?|[A-Za-z0-9+/_=-]{32,}");
@@ -141,10 +154,19 @@ public final class AnswerReader {
     /** Quita todo lo interno de un texto; vacio si no queda nada que decir. */
     static String clean(String source) {
         String text = source == null ? "" : source;
+        text = ESCAPED_CHAR.matcher(text).replaceAll(m ->
+                Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(m.group(1), 16))));
+        text = text.replace("\\n", "\n");
+        if (!isLatin(text)) {
+            return "";
+        }
         text = THOUGHTS.matcher(text).replaceAll(" ");
+        text = TURN.matcher(text).replaceAll(" ");
         text = TAGS.matcher(text).replaceAll(" ");
         text = FENCES.matcher(text).replaceAll(" ");
+        text = text.replace("**", "").replace("`", "");
         text = OPTIONS.matcher(text).replaceAll(" ");
+        text = INLINE_FIELD.matcher(text).replaceAll("");
         for (String previous = null; !text.equals(previous); ) {
             previous = text;
             text = JSON_OBJECT.matcher(text).replaceAll(" ");
@@ -153,19 +175,27 @@ public final class AnswerReader {
         text = JSON_LIST.matcher(text).replaceAll(" ");
         text = REPLY_LABEL.matcher(text).replaceFirst("");
         text = KEY_LINE.matcher(text).replaceAll("");
-        text = OPAQUE.matcher(text).replaceAll(" ");
+        text = OPAQUE.matcher(text).replaceAll(HIDDEN);
         text = withSpecialtyNames(text);
         text = PARENTHESES.matcher(text).replaceAll(m -> isInternal(m.group(1)) ? "" : Matcher.quoteReplacement(m.group()));
         StringBuilder visible = new StringBuilder();
         Matcher sentences = SENTENCE.matcher(text);
         while (sentences.find()) {
-            if (!INTERNAL.matcher(sentences.group()).find()) {
+            String sentence = sentences.group();
+            if (!sentence.contains(HIDDEN) && !INTERNAL.matcher(sentence).find()
+                    && !ID_SENTENCE.matcher(sentence).find()) {
                 visible.append(sentences.group());
             }
         }
         text = visible.toString().replaceAll("[ \\t]{2,}", " ").replaceAll("[ \\t]+([.,;:!?])", "$1")
                 .replaceAll("[ \\t]+\\n", "\n").replaceAll("\\n{3,}", "\n\n").strip();
         return text.chars().anyMatch(Character::isLetterOrDigit) ? text : "";
+    }
+
+    /** Solo se responde en espanol o ingles: otro alfabeto es razonamiento del modelo, no una respuesta. */
+    private static boolean isLatin(String text) {
+        return text.codePoints().filter(Character::isLetter).mapToObj(Character.UnicodeScript::of)
+                .allMatch(s -> s == Character.UnicodeScript.LATIN || s == Character.UnicodeScript.COMMON);
     }
 
     private static boolean isInternal(String text) {

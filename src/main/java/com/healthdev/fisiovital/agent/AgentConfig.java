@@ -1,5 +1,12 @@
 package com.healthdev.fisiovital.agent;
 
+import com.healthdev.fisiovital.agent.model.GeminiChatModel;
+import io.micrometer.observation.ObservationRegistry;
+import org.springframework.ai.google.genai.GoogleGenAiChatModel;
+import org.springframework.ai.model.tool.ToolCallingManager;
+import org.springframework.ai.model.google.genai.autoconfigure.chat.GoogleGenAiChatProperties;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.retry.support.RetryTemplate;
 import com.google.genai.Client;
 import com.google.genai.types.HttpOptions;
 import com.healthdev.fisiovital.agent.advisor.GuardrailAdvisor;
@@ -53,6 +60,16 @@ public class AgentConfig {
                 .apiKey(apiKey.isBlank() ? NOT_CONFIGURED : apiKey)
                 .httpOptions(HttpOptions.builder().timeout(timeoutMs).build())
                 .build();
+    }
+
+    /** ChatModel propio: reemplaza al de la autoconfiguracion para separar la respuesta del razonamiento. */
+    @Bean
+    public GoogleGenAiChatModel googleGenAiChatModel(Client googleGenAiClient, GoogleGenAiChatProperties properties,
+                                                     ToolCallingManager toolCallingManager,
+                                                     RetryTemplate retryTemplate,
+                                                     ObjectProvider<ObservationRegistry> observationRegistry) {
+        return new GeminiChatModel(googleGenAiClient, properties.getOptions(), toolCallingManager, retryTemplate,
+                observationRegistry.getIfUnique(() -> ObservationRegistry.NOOP));
     }
 
     /** Igual que el cliente de chat: sin key la app arranca (la autoconfiguracion exigiria un project-id). */
