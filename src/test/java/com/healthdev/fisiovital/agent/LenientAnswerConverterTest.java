@@ -38,6 +38,19 @@ class LenientAnswerConverterTest {
     }
 
     @Test
+    void aBadlyWrittenActionKeepsTheReplyAndThePage() {
+        AgentAnswer onlyName = converter.convert("{\"reply\": \"Mira.\", \"action\": \"PHYSIOTHERAPISTS\"}");
+        AgentAnswer badId = converter.convert("{\"reply\": \"Mira.\", \"action\": "
+                + "{\"page\": \"PHYSIOTHERAPIST_PROFILE\", \"physiotherapistId\": \"Jorge\"}}");
+
+        assertThat(onlyName.reply()).isEqualTo("Mira.");
+        assertThat(onlyName.action().page()).isEqualTo("PHYSIOTHERAPISTS");
+        assertThat(badId.reply()).isEqualTo("Mira.");
+        assertThat(badId.action().page()).isEqualTo("PHYSIOTHERAPIST_PROFILE");
+        assertThat(badId.action().physiotherapistId()).isNull();
+    }
+
+    @Test
     void plainTextIsKeptAsTheReply() {
         assertThat(converter.convert("Hola, ¿en qué te ayudo?").reply()).isEqualTo("Hola, ¿en qué te ayudo?");
     }

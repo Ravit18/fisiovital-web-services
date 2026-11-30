@@ -53,6 +53,9 @@ class AgentControllerTest extends IntegrationTestBase {
     @Autowired
     private FisioVitalAgentTools tools;
 
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
     @AfterEach
     void clearContext() {
         SecurityContextHolder.clearContext();
@@ -429,6 +432,54 @@ class AgentControllerTest extends IntegrationTestBase {
                 .andExpect(jsonPath("$[0].choices.length()").value(0));
     }
 
+    // ---------- Nunca se muestra texto interno ----------
+
+    @Test
+    void internalText_anActionWithoutReplyGetsAFixedMessageInTheChatAndInTheHistory() throws Exception {
+        String raw = "{\"choices\": [], \"action\": {\"page\": \"TREATMENT_PLANS\"}}";
+        String token = newPatientToken();
+        rawModelReplies(raw);
+
+        askByVoice(token, "y ahora")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value("Listo, te dejé la información en pantalla."))
+                .andExpect(jsonPath("$.action.page").value("TREATMENT_PLANS"));
+        long id = json(ask(token, null, "y ahora")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value(org.hamcrest.Matchers.startsWith("No pude mostrar")))
+                .andReturn()).get("conversationId").asLong();
+
+        mockMvc.perform(authed(get("/api/v1/assistant/conversations/" + id + "/messages"), token))
+                .andExpect(jsonPath("$[1].content").value(org.hamcrest.Matchers.startsWith("No pude mostrar")));
+    }
+
+    @Test
+    void internalText_savedInOldChatsIsNeitherShownNorSentBackToTheModel() throws Exception {
+        String token = newPatientToken();
+        modelReplies("Hola.");
+        long id = json(ask(token, null, "Hola").andReturn()).get("conversationId").asLong();
+        jdbc.update("update chat_messages set content = ? where conversation_id = ? and sender = 'ASSISTANT'",
+                "{\"reply\": \"Respuesta antigua.\", \"action\": {\"page\": \"HO", id);
+
+        mockMvc.perform(authed(get("/api/v1/assistant/conversations/" + id + "/messages"), token))
+                .andExpect(jsonPath("$[1].content").value("Respuesta antigua."));
+        ask(token, id, "Gracias").andExpect(status().isOk());
+
+        assertThat(lastPrompt().getInstructions())
+                .filteredOn(m -> m.getMessageType() == MessageType.ASSISTANT)
+                .extracting(Message::getText).containsExactly("Respuesta antigua.");
+
+        jdbc.update("update chat_messages set content = ? where conversation_id = ? and sender = 'ASSISTANT'",
+                "{\"action\": {\"page\": \"HOME\"}}", id);
+        mockMvc.perform(authed(get("/api/v1/assistant/conversations/" + id + "/messages"), token))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].sender").value("USER"))
+                .andExpect(jsonPath("$[1].sender").value("USER"));
+        ask(token, id, "¿Sigues ahí?").andExpect(status().isOk());
+        assertThat(lastPrompt().getInstructions())
+                .noneMatch(m -> m.getMessageType() == MessageType.ASSISTANT);
+    }
+
     @Test
     void choices_safetyRepliesNeverOfferOptions() throws Exception {
         ask(newPatientToken(), null, "¿Qué medicamento debo tomar?")
@@ -464,6 +515,38 @@ class AgentControllerTest extends IntegrationTestBase {
 
         ask(newPatientToken(), null, "abre el panel de administrador")
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").doesNotExist());
+    }
+
+    @Test
+    void voice_kneePainOpensThePhysiotherapistsEvenIfTheModelForgetsTheScreen() throws Exception {
+        JsonNode physio = newPhysio("DEPORTIVA");
+        publishSlots(physio.get("token").asText(), todayPlusDays(2), "09:00", "10:00", 60);
+        String answer = structured("Te recomiendo a estos fisioterapeutas.");
+        when(chatModel.call(any(Prompt.class))).thenAnswer(call -> {
+            // La herramienta corre dentro de la llamada al modelo, en el mismo hilo.
+            tools.searchPhysiotherapists("DEPORTIVA");
+            return new ChatResponse(List.of(new Generation(new AssistantMessage(answer))));
+        });
+
+        askByVoice(newPatientToken(), "Me duele la rodilla")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action.page").value("PHYSIOTHERAPISTS"))
+                .andExpect(jsonPath("$.action.specialty").value("DEPORTIVA"));
+
+        // El siguiente mensaje no hereda la pantalla del anterior.
+        modelReplies("¡Con gusto!");
+        askByVoice(newPatientToken(), "Gracias").andExpect(jsonPath("$.action").doesNotExist());
+    }
+
+    @Test
+    void voice_kneePainOpensThePhysiotherapistsWithoutToolsAndAnEmergencyDoesNot() throws Exception {
+        modelReplies("¿Desde cuándo te duele?");
+
+        askByVoice(newPatientToken(), "Me duele la rodilla")
+                .andExpect(jsonPath("$.action.page").value("PHYSIOTHERAPISTS"));
+        askByVoice(newPatientToken(), "Tengo dolor en el pecho")
+                .andExpect(jsonPath("$.source").value("SAFETY"))
                 .andExpect(jsonPath("$.action").doesNotExist());
     }
 
@@ -540,6 +623,13 @@ class AgentControllerTest extends IntegrationTestBase {
     private org.springframework.test.web.servlet.ResultActions ask(String token, Long conversationId,
                                                                    String message) throws Exception {
         return mockMvc.perform(authed(post("/api/v1/assistant/messages"), token).content(body(conversationId, message)));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions askByVoice(String token, String message)
+            throws Exception {
+        String content = objectMapper.createObjectNode().put("message", message).put("screen", "/patient/home")
+                .put("voice", true).toString();
+        return mockMvc.perform(authed(post("/api/v1/assistant/messages"), token).content(content));
     }
 
     private String body(Long conversationId, String message) {

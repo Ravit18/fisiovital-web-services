@@ -1,5 +1,8 @@
 package com.healthdev.fisiovital.agent.memory;
 
+import com.healthdev.fisiovital.agent.answer.AnswerReader;
+import com.healthdev.fisiovital.agent.dto.AgentAnswer;
+
 import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -26,6 +29,13 @@ public final class ChoicesLine {
         List<String> choices = Arrays.stream(m.group(1).split("\\|")).map(String::strip)
                 .filter(c -> !c.isEmpty()).toList();
         return new Parsed(content.substring(0, m.start()), choices);
+    }
+
+    /** Igual que parse, pero sin el texto interno que se guardo en chats antiguos; text puede quedar vacio. */
+    public static Parsed parseClean(String content) {
+        Parsed parsed = parse(content);
+        AgentAnswer answer = AnswerReader.read(parsed.text());
+        return new Parsed(answer.reply(), parsed.choices().isEmpty() ? answer.choices() : parsed.choices());
     }
 
     public record Parsed(String text, List<String> choices) {
