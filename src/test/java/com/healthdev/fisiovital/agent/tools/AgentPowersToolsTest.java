@@ -247,4 +247,29 @@ class AgentPowersToolsTest extends IntegrationTestBase {
         assertThat(physioTools.publishAvailability(todayPlusDays(7), "09:00", "10:00").success()).isFalse();
         assertThat(physioTools.myAgenda(null).items()).isEmpty();
     }
+
+    @Test
+    void physiotherapistToolsOpenTheExactDayAndRecord() throws Exception {
+        Clinic c = clinic(5);
+        long patientId = c.patient().get("profileId").asLong();
+        String name = c.patient().get("fullName").asText();
+        actAs(c.physio(), Role.PHYSIOTHERAPIST);
+
+        assertThat(pageAfter(() -> physioTools.myAgenda(todayPlusDays(5)))).isEqualTo("AGENDA");
+        assertThat(ScreenHint.current().date()).isEqualTo(todayPlusDays(5));
+        assertThat(pageAfter(() -> physioTools.findMyPatients(name))).isEqualTo("PATIENTS");
+        assertThat(ScreenHint.current().patientName()).isEqualTo(name);
+        pageAfter(() -> physioTools.findMyPatients(""));
+        assertThat(ScreenHint.current().patientName()).isNull();
+        pageAfter(() -> physioTools.patientClinicalHistory(patientId));
+        assertThat(ScreenHint.current().patientName()).isEqualTo(name);
+        assertThat(pageAfter(() -> physioTools.bookSessionForPatient(c.planId(), c.slotIds().get(0)))).isEqualTo("AGENDA");
+        assertThat(ScreenHint.current().date()).isEqualTo(todayPlusDays(5));
+
+        // Un fisioterapeuta que no lo trata no obtiene su nombre.
+        actAs(newPhysio("DEPORTIVA"), Role.PHYSIOTHERAPIST);
+        pageAfter(() -> physioTools.patientClinicalHistory(patientId));
+        assertThat(ScreenHint.current().patientName()).isNull();
+        ScreenHint.clear();
+    }
 }

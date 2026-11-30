@@ -141,7 +141,8 @@ public class FisioVitalAgentTools {
             @ToolParam(description = "Id del fisioterapeuta") Long physiotherapistId,
             @ToolParam(description = "Fecha en formato AAAA-MM-DD") String date) {
         try {
-            LocalDate day = LocalDate.parse(date);
+            LocalDate day = UpcomingDate.parse(date);
+            date = day.toString();
             ScreenHint.suggest("PHYSIOTHERAPIST_PROFILE", physiotherapistId, date, null);
             List<SlotResponseDTO> sameDay = availabilityService.findFreeSlots(physiotherapistId, day, day).slots()
                     .stream().filter(s -> s.startTime().toLocalDate().equals(day)).toList();
@@ -177,7 +178,8 @@ public class FisioVitalAgentTools {
         try {
             TreatmentPlanResponseDTO plan = activePlan(planId);
             Long physioId = plan.physiotherapistId();
-            LocalDate day = LocalDate.parse(date);
+            LocalDate day = UpcomingDate.parse(date);
+            date = day.toString();
             Map<LocalDate, Boolean> fullWeeks = new HashMap<>();
             Predicate<SlotResponseDTO> bookable = s -> !fullWeeks.computeIfAbsent(
                     BookingRules.weekStartOf(s.startTime().toLocalDate()),
@@ -212,7 +214,10 @@ public class FisioVitalAgentTools {
                                         String dateTime) {
         try {
             Long physioId = activePlan(planId).physiotherapistId();
-            LocalDateTime target = LocalDateTime.parse(dateTime);
+            LocalDateTime requested = LocalDateTime.parse(dateTime);
+            LocalDateTime target = UpcomingDate.parse(requested.toLocalDate().toString())
+                    .atTime(requested.toLocalTime());
+            dateTime = target.toString();
             List<SlotResponseDTO> nearest = availabilityService.findFreeSlots(physioId,
                             target.toLocalDate().minusDays(7), target.toLocalDate().plusDays(14)).slots().stream()
                     .sorted(Comparator.comparing(s -> Duration.between(target, s.startTime()).abs()))

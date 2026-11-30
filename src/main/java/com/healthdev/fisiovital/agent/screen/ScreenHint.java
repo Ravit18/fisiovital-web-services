@@ -32,6 +32,14 @@ public final class ScreenHint {
         }
     }
 
+    /** Ficha de un paciente; sin nombre, la lista. */
+    public static void suggestPatient(String patientName) {
+        ScreenHint hint = CURRENT.get();
+        if (hint != null) {
+            hint.action = new AgentAction("PATIENTS", null, null, null, patientName);
+        }
+    }
+
     public static void suggest(String page) {
         suggest(page, null, null, null);
     }

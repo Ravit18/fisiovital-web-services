@@ -7,6 +7,9 @@ import java.text.Normalizer;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.Arrays;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -19,6 +22,16 @@ public final class ScreenIntent {
             + "|abrir\\w*|entra|entrar|llevame|ve a|ir a|vamos a|show|open|see|view|go to|take me");
     private static final Pattern NEGATED = words("no (me )?(quiero|quisiera|necesito|abras|muestres|ensenes|lleves)"
             + "|(don'?t|do not) (want|need|open|show|go)");
+    /** Pide NO cambiar de pantalla ("no quiero ver a los doctores"); "no quiero cancelar" no cuenta. */
+    private static final Pattern REJECTED = words("no (me )?(quiero|quisiera|necesito) (que me )?"
+            + "(ver|mirar|revisar|abrir|ir|entrar|abras|muestres|ensenes|lleves)"
+            + "|no (me )?(abras|muestres|ensenes|lleves|cambies)"
+            + "|(don'?t|do not) (want to |need to )?(see|open|show|go|take)");
+    /** Listado de colegas: el fisioterapeuta no tiene esa pantalla. En plural, para no confundirlo con "doctor". */
+    private static final Pattern COLLEAGUES = words("(otros?|los|las) (fisios|fisioterapeutas|doctores|doctoras"
+            + "|especialistas|terapeutas)|physios|physiotherapists|doctors|specialists");
+    private static final Pattern INSTEAD = words("mejor|sino|pero|but|instead|rather");
+    private static final int MIN_NAME_LENGTH = 4;
     private static final Pattern DISCOMFORT = words("duele\\w*|dolor\\w*|molestias?|me lesione|lesion|lesiones"
             + "|esguince|contractura|lumbalgia|hurts?|pain|painful|sore|injury|injured");
     private static final Pattern NO_DISCOMFORT = words("(ya )?no (me )?(duele\\w*)|(sin|no tengo|no siento) (dolor\\w*|molestias?)"
@@ -32,7 +45,7 @@ public final class ScreenIntent {
 
     static {
         Pattern notifications = words("notificacion|notificaciones|avisos?|notifications?");
-        Pattern home = words("(al|el|mi) (inicio|panel)|pantalla principal|home|dashboard");
+        Pattern home = words("(al|el|mi) (inicio|panel(?! de admin))|pantalla principal|home|dashboard");
         Pattern chat = words("chat");
 
         PATIENT.put("NOTIFICATIONS", notifications);
@@ -69,6 +82,51 @@ public final class ScreenIntent {
                     SPINE.matcher(text).find() ? "COLUMNA_POSTURA" : null);
         }
         return null;
+    }
+
+    /** El usuario pide no cambiar de pantalla y no pide otra en el mismo mensaje. */
+    public static boolean rejects(String message) {
+        String text = normalize(message);
+        Matcher rejected = REJECTED.matcher(text);
+        if (!rejected.find()) {
+            return false;
+        }
+        String rest = rejected.replaceAll(" ");
+        return !WANTS_TO_SEE.matcher(rest).find() && !INSTEAD.matcher(rest).find();
+    }
+
+    /** Un fisioterapeuta pide ver a sus colegas y ninguna pantalla suya: no hay nada que abrir. */
+    public static boolean unavailable(String message, Role role) {
+        String text = normalize(message);
+        return role == Role.PHYSIOTHERAPIST && WANTS_TO_SEE.matcher(text).find() && COLLEAGUES.matcher(text).find()
+                && PHYSIOTHERAPIST.values().stream().noneMatch(page -> page.matcher(text).find());
+    }
+
+    /**
+     * Fisioterapeuta que el paciente pide ver por su nombre ("muestrame a Mariana"), por si el modelo no lo busco.
+     * Null si no pide ver nada, no nombra a nadie o el nombre coincide con varios.
+     */
+    public static Long named(String message, Map<Long, String> namesById) {
+        String text = normalize(message);
+        if (!WANTS_TO_SEE.matcher(text).find() || rejects(message)) {
+            return null;
+        }
+        Set<String> said = Set.copyOf(Arrays.asList(text.split("[^a-z0-9]+")));
+        Long best = null;
+        long bestScore = 0;
+        boolean tie = false;
+        for (Map.Entry<Long, String> candidate : namesById.entrySet()) {
+            long score = Arrays.stream(normalize(candidate.getValue()).split("[^a-z0-9]+"))
+                    .filter(word -> word.length() >= MIN_NAME_LENGTH && said.contains(word)).count();
+            if (score > bestScore) {
+                best = candidate.getKey();
+                bestScore = score;
+                tie = false;
+            } else if (score == bestScore && score > 0) {
+                tie = true;
+            }
+        }
+        return tie ? null : best;
     }
 
     private static Pattern words(String alternatives) {
