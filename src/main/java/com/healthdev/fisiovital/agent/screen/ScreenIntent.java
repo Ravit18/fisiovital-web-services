@@ -27,6 +27,9 @@ public final class ScreenIntent {
             + "(ver|mirar|revisar|abrir|ir|entrar|abras|muestres|ensenes|lleves)"
             + "|no (me )?(abras|muestres|ensenes|lleves|cambies)"
             + "|(don'?t|do not) (want to |need to )?(see|open|show|go|take)");
+    /** Listado de colegas: el fisioterapeuta no tiene esa pantalla. En plural, para no confundirlo con "doctor". */
+    private static final Pattern COLLEAGUES = words("(otros?|los|las) (fisios|fisioterapeutas|doctores|doctoras"
+            + "|especialistas|terapeutas)|physios|physiotherapists|doctors|specialists");
     private static final Pattern INSTEAD = words("mejor|sino|pero|but|instead|rather");
     private static final int MIN_NAME_LENGTH = 4;
     private static final Pattern DISCOMFORT = words("duele\\w*|dolor\\w*|molestias?|me lesione|lesion|lesiones"
@@ -90,6 +93,13 @@ public final class ScreenIntent {
         }
         String rest = rejected.replaceAll(" ");
         return !WANTS_TO_SEE.matcher(rest).find() && !INSTEAD.matcher(rest).find();
+    }
+
+    /** Un fisioterapeuta pide ver a sus colegas y ninguna pantalla suya: no hay nada que abrir. */
+    public static boolean unavailable(String message, Role role) {
+        String text = normalize(message);
+        return role == Role.PHYSIOTHERAPIST && WANTS_TO_SEE.matcher(text).find() && COLLEAGUES.matcher(text).find()
+                && PHYSIOTHERAPIST.values().stream().noneMatch(page -> page.matcher(text).find());
     }
 
     /**

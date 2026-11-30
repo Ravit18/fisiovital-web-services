@@ -1,5 +1,6 @@
 package com.healthdev.fisiovital.agent;
 
+import com.healthdev.fisiovital.agent.tools.UpcomingDate;
 import com.healthdev.fisiovital.agent.advisor.AgentGuardrails;
 import com.healthdev.fisiovital.agent.advisor.GuardrailAdvisor;
 import com.healthdev.fisiovital.agent.dto.AgentAction;
@@ -34,6 +35,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Locale;
@@ -99,7 +101,7 @@ public class AgentService {
         ScreenHint.start();
         try {
             response = callModel(principal.role(), fullNameOf(principal), conversation.getId(), request.message(),
-                    contextOf(request));
+                    contextOf(request, principal.role()));
             hint = namedPhysiotherapist(request, principal.role(), ScreenHint.current());
         } finally {
             ScreenHint.clear();
@@ -137,7 +139,7 @@ public class AgentService {
 
     /** Memoria, guardrails y RAG son advisors; el modelo responde con salida estructurada (AgentAnswer). */
     /** Pantalla abierta y canal (voz) del mensaje: el modelo los recibe al final de las instrucciones. */
-    static String contextOf(ChatRequest request) {
+    static String contextOf(ChatRequest request, Role role) {
         StringBuilder context = new StringBuilder();
         if (request.screen() != null && !request.screen().isBlank()) {
             context.append("\n# PANTALLA ACTUAL\nEl usuario tiene abierta la ruta ")
@@ -153,6 +155,10 @@ public class AgentService {
         if (ScreenIntent.rejects(request.message())) {
             context.append("\n# SIN CAMBIO DE PANTALLA\nEl usuario pidio NO abrir eso: action va null y no digas que "
                     + "dejaste o abriste nada.\n");
+        }
+        if (ScreenIntent.unavailable(request.message(), role)) {
+            context.append("\n# PANTALLA NO DISPONIBLE\nSu rol no tiene una pantalla con otros "
+                    + "fisioterapeutas: diselo, action va null y no digas que dejaste o abriste nada.\n");
         }
         return context.toString();
     }
@@ -171,7 +177,7 @@ public class AgentService {
      * usa la de las herramientas de este mensaje y, si no hubo, la que se deduce de lo que dijo el usuario.
      */
     static AgentAction screenOf(ChatRequest request, Role role, AgentAction fromModel, AgentAction hint) {
-        if (ScreenIntent.rejects(request.message())) {
+        if (ScreenIntent.rejects(request.message()) || ScreenIntent.unavailable(request.message(), role)) {
             return null;
         }
         AgentAction action = validAction(fromModel, role);
@@ -215,11 +221,23 @@ public class AgentService {
             return null;
         }
         String date = a.date() != null && a.date().matches("\\d{4}-\\d{2}-\\d{2}") ? a.date() : null;
+        if (date != null && "PHYSIOTHERAPIST_PROFILE".equals(page)) {
+            date = upcoming(date);
+        }
         String wanted = a.specialty() == null ? "" : a.specialty().strip().toUpperCase(Locale.ROOT);
         String specialty = Arrays.stream(Specialty.values()).map(Enum::name).filter(wanted::equals)
                 .findFirst().orElse(null);
         return new AgentAction(page, a.physiotherapistId(), date, specialty,
                 "PATIENTS".equals(page) ? a.patientName() : null);
+    }
+
+    /** El perfil muestra horarios por reservar: la fecha es futura. Una que no existe (2026-02-31) se descarta. */
+    private static String upcoming(String date) {
+        try {
+            return UpcomingDate.parse(date).toString();
+        } catch (DateTimeException e) {
+            return null;
+        }
     }
 
     static final Set<String> PATIENT_PAGES = Set.of("HOME", "PHYSIOTHERAPISTS", "PHYSIOTHERAPIST_PROFILE",

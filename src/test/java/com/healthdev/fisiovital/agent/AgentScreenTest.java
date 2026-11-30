@@ -81,8 +81,8 @@ class AgentScreenTest {
     void sayingNoKeepsTheScreenEvenIfTheModelOrTheToolsOpenOne() {
         assertThat(AgentService.screenOf(voice("no quiero ver a los doctores"), Role.PATIENT, page("PHYSIOTHERAPISTS"),
                 page("PHYSIOTHERAPISTS"))).isNull();
-        assertThat(AgentService.contextOf(voice("no quiero ver a los doctores"))).contains("# SIN CAMBIO DE PANTALLA");
-        assertThat(AgentService.contextOf(voice("muéstrame mis citas"))).doesNotContain("# SIN CAMBIO DE PANTALLA");
+        assertThat(AgentService.contextOf(voice("no quiero ver a los doctores"), Role.PATIENT)).contains("# SIN CAMBIO DE PANTALLA");
+        assertThat(AgentService.contextOf(voice("muéstrame mis citas"), Role.PATIENT)).doesNotContain("# SIN CAMBIO DE PANTALLA");
     }
 
     @Test
@@ -109,8 +109,33 @@ class AgentScreenTest {
     @Test
     void theOpenRecordReachesTheModelDecoded() {
         assertThat(AgentService.contextOf(new ChatRequest(null, "sigue",
-                "/physiotherapist/patients?patient=Sof%C3%ADa%20Huam%C3%A1n", true))).contains("patient=Sofía Huamán");
-        assertThat(AgentService.contextOf(new ChatRequest(null, "sigue", "/patient/home?x=%", true)))
+                "/physiotherapist/patients?patient=Sof%C3%ADa%20Huam%C3%A1n", true), Role.PATIENT)).contains("patient=Sofía Huamán");
+        assertThat(AgentService.contextOf(new ChatRequest(null, "sigue", "/patient/home?x=%", true), Role.PATIENT))
                 .contains("/patient/home");
+    }
+
+    @Test
+    void aPhysiotherapistAskingForColleaguesStaysAndTheModelKnowsIt() {
+        ChatRequest colleagues = voice("quiero ver a los doctores");
+
+        assertThat(AgentService.screenOf(colleagues, Role.PHYSIOTHERAPIST, page("PATIENTS"), null)).isNull();
+        assertThat(AgentService.contextOf(colleagues, Role.PHYSIOTHERAPIST)).contains("# PANTALLA NO DISPONIBLE");
+        assertThat(AgentService.contextOf(colleagues, Role.PATIENT)).doesNotContain("# PANTALLA NO DISPONIBLE");
+        assertThat(AgentService.screenOf(colleagues, Role.PATIENT, page("PHYSIOTHERAPISTS"), null).page())
+                .isEqualTo("PHYSIOTHERAPISTS");
+        assertThat(AgentService.screenOf(voice("muéstrame los pacientes de los doctores"), Role.PHYSIOTHERAPIST,
+                page("PATIENTS"), null).page()).isEqualTo("PATIENTS");
+    }
+
+    @Test
+    void aProfileNeverOpensOnLastYearsDate() {
+        java.time.LocalDate next = java.time.LocalDate.now().plusDays(6);
+
+        assertThat(AgentService.validAction(new AgentAction("PHYSIOTHERAPIST_PROFILE", 1L,
+                next.minusYears(1).toString(), null), Role.PATIENT).date()).isEqualTo(next.toString());
+        assertThat(AgentService.validAction(new AgentAction("PHYSIOTHERAPIST_PROFILE", 1L, "2026-02-31", null),
+                Role.PATIENT).date()).isNull();
+        assertThat(AgentService.validAction(new AgentAction("AGENDA", null, "2020-01-10", null),
+                Role.PHYSIOTHERAPIST).date()).isEqualTo("2020-01-10");
     }
 }
