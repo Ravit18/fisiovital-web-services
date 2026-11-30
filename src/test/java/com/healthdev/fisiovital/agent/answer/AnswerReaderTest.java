@@ -49,6 +49,14 @@ class AnswerReaderTest {
             "Voy a usar physiotherapistFreeSlots. Elige un horario.",
             "Elige un horario (slotId: 45).",
             "Elige un horario (id 45).",
+            "Elige un horario. action: null, choices: []",
+            "<|im_start|>assistant\nElige un horario.<|im_end|>",
+            "<start_of_turn>model\nElige un horario.<end_of_turn>",
+            "**Elige** un `horario`.",
+            "Elige un horario. El ID de Jorge Paredes es el 2.",
+            "Elige un horario. Jorge tiene el id 2.",
+            "Elige un horario. Tu token es eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-123",
+            "Elige un horario.\n['10:00', '11:00']",
             "Elige un horario. Estás en /patient/physiotherapists/7",
             "Elige un horario. eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-123",
             "Elige un horario. CiQB0e2Kb1234567890abcdefghijklmnopqrstuvwxyz+/=="})
@@ -60,7 +68,9 @@ class AnswerReaderTest {
     @ValueSource(strings = {"", "{}", "{\"reply\": null}", "{\"reply\": \"\"}", "{\"choices\": []}", "```json\n```",
             "{\"action\": {\"page\": \"PHYSIOTHERAPISTS\"}}", "{\"action\": {\"page\": \"PHYSIO", "<ctrl42>",
             "searchPhysiotherapists(specialty='DEPORTIVA')", "{\"name\": \"myAgenda\", \"args\": {\"date\": \"\"}}",
-            "[\"jue 03/12\", \"vie 04/12\"]"})
+            "[\"jue 03/12\", \"vie 04/12\"]",
+            "Preferences: محدود سازی JSON.\nابتدا plan را می‌سازیم.\ndiagnosis: \"dolor de rodilla\"",
+            "用户确认了，创建计划。", "diagnosis: \"dolor de rodilla al correr\""})
     void neverFallsBackToTheRawText(String source) {
         assertThat(AnswerReader.read(source).reply()).isEmpty();
     }
@@ -73,6 +83,10 @@ class AnswerReaderTest {
             "En FisioVital cada sesión dura 60 minutos; puedes cancelar sin penalidad hasta 24 horas antes.",
             "Tu nota dice \"mejor movilidad\" y sigue 3/8 sesiones.",
             "\"Mejor movilidad\" es lo último que anotó tu fisioterapeuta.",
+            "Necesitas tu documento de identidad y llegar 10 minutos antes.",
+            "Es buena idea: 2 sesiones por semana.",
+            "Ante una emergencia llama al SAMU (106).",
+            "Your choices: 10:00 or 11:00.",
             "You can cancel up to 24 hours before your session."})
     void normalAnswersAreNotChanged(String reply) {
         assertThat(AnswerReader.read(reply).reply()).isEqualTo(reply);
@@ -103,5 +117,13 @@ class AnswerReaderTest {
                 .isEqualTo("Jorge es de columna y postura y Ana, deportiva.");
         LocaleContextHolder.setLocale(Locale.US);
         assertThat(AnswerReader.read("Jorge: COLUMNA_POSTURA.").reply()).isEqualTo("Jorge: spine and posture.");
+    }
+
+    /** El modelo a veces escapa dos veces las letras con tilde y los saltos de linea. */
+    @Test
+    void doubleEscapedTextIsReadable() {
+        String slash = "\\\\";
+        assertThat(AnswerReader.read("{\"reply\": \"Ma" + slash + "u00f1ana" + slash + "nTe espero\"}").reply())
+                .isEqualTo("Mañana\nTe espero");
     }
 }

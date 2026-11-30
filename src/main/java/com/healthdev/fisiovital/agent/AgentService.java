@@ -29,6 +29,11 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Service;
 
+import com.healthdev.fisiovital.service.PhysiotherapistSearchService;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Locale;
@@ -54,6 +59,7 @@ public class AgentService {
     private final CurrentUserProvider currentUser;
     private final AgentMapper agentMapper;
     private final MessageSource messageSource;
+    private final PhysiotherapistSearchService physiotherapistSearchService;
     private final boolean configured;
 
     /** El ChatClient (con memoria, guardrail y RAG como advisors) se arma en AgentConfig. */
@@ -62,6 +68,7 @@ public class AgentService {
                         ConversationRepository conversationRepository, UserRepository userRepository,
                         PatientRepository patientRepository, PhysiotherapistRepository physiotherapistRepository,
                         CurrentUserProvider currentUser, AgentMapper agentMapper, MessageSource messageSource,
+                        PhysiotherapistSearchService physiotherapistSearchService,
                         @Value("${app.ai.gemini.api-key:}") String apiKey) {
         this.chatClient = chatClient;
         this.guardrails = guardrails;
@@ -74,6 +81,7 @@ public class AgentService {
         this.currentUser = currentUser;
         this.agentMapper = agentMapper;
         this.messageSource = messageSource;
+        this.physiotherapistSearchService = physiotherapistSearchService;
         this.configured = !apiKey.isBlank();
     }
 
@@ -92,7 +100,7 @@ public class AgentService {
         try {
             response = callModel(principal.role(), fullNameOf(principal), conversation.getId(), request.message(),
                     contextOf(request));
-            hint = ScreenHint.current();
+            hint = namedPhysiotherapist(request, principal.role(), ScreenHint.current());
         } finally {
             ScreenHint.clear();
         }
@@ -102,6 +110,18 @@ public class AgentService {
         AgentAction action = fixed ? null : screenOf(request, principal.role(), response.entity().action(), hint);
         String reply = replyOf(response.entity(), action != null && Boolean.TRUE.equals(request.voice()));
         return agentMapper.toResponse(conversation, reply, source, choices, action);
+    }
+
+    /** Por voz: si pide ver a un fisioterapeuta por su nombre y ninguna herramienta lo ubico, se abre su perfil. */
+    private AgentAction namedPhysiotherapist(ChatRequest request, Role role, AgentAction hint) {
+        if (role != Role.PATIENT || !Boolean.TRUE.equals(request.voice())
+                || (hint != null && !"PHYSIOTHERAPISTS".equals(hint.page()))) {
+            return hint;
+        }
+        Map<Long, String> names = new HashMap<>();
+        physiotherapistSearchService.search(null).items().forEach(p -> names.put(p.id(), p.fullName()));
+        Long id = ScreenIntent.named(request.message(), names);
+        return id == null ? hint : new AgentAction("PHYSIOTHERAPIST_PROFILE", id, null, null);
     }
 
     /** Sin conversationId se abre un chat nuevo; con el, se retoma ese chat del historial. */
@@ -121,15 +141,29 @@ public class AgentService {
         StringBuilder context = new StringBuilder();
         if (request.screen() != null && !request.screen().isBlank()) {
             context.append("\n# PANTALLA ACTUAL\nEl usuario tiene abierta la ruta ")
-                    .append(request.screen().strip().replaceAll("[^A-Za-z0-9/?=&_\\-]", ""))
+                    .append(decoded(request.screen()).replaceAll("[^\\p{L}0-9/?=&_\\- ]", ""))
                     .append(" de la Web App.\n");
         }
         if (Boolean.TRUE.equals(request.voice())) {
             context.append("\n# CANAL DE VOZ\nTu respuesta se lee en voz alta: maximo 2 frases cortas, sin listas ni "
                     + "simbolos. Acompana la respuesta con la pantalla que le sirva al usuario (action), aunque no "
-                    + "pida verla, y dilo con naturalidad (\"Te deje en pantalla...\").\n");
+                    + "pida verla, y dilo con naturalidad (\"Te deje en pantalla...\"). Si pide una pantalla que no "
+                    + "esta en tu lista, dile que no puedes abrirla y deja action en null.\n");
+        }
+        if (ScreenIntent.rejects(request.message())) {
+            context.append("\n# SIN CAMBIO DE PANTALLA\nEl usuario pidio NO abrir eso: action va null y no digas que "
+                    + "dejaste o abriste nada.\n");
         }
         return context.toString();
+    }
+
+    /** La ruta llega codificada (?patient=Carlos%20Mendoza); mal codificada se usa tal cual. */
+    private static String decoded(String screen) {
+        try {
+            return URLDecoder.decode(screen.strip(), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return screen.strip();
+        }
     }
 
     /**
@@ -137,6 +171,9 @@ public class AgentService {
      * usa la de las herramientas de este mensaje y, si no hubo, la que se deduce de lo que dijo el usuario.
      */
     static AgentAction screenOf(ChatRequest request, Role role, AgentAction fromModel, AgentAction hint) {
+        if (ScreenIntent.rejects(request.message())) {
+            return null;
+        }
         AgentAction action = validAction(fromModel, role);
         if (!Boolean.TRUE.equals(request.voice())) {
             return action;
@@ -145,11 +182,21 @@ public class AgentService {
         if (action == null) {
             return fromTools != null ? fromTools : ScreenIntent.of(request.message(), role);
         }
-        if (fromTools == null || !fromTools.page().equals(action.page())) {
+        if (fromTools == null) {
+            return action;
+        }
+        // El modelo dejo la lista, pero se ubico a un fisioterapeuta concreto: se abre su perfil.
+        if ("PHYSIOTHERAPISTS".equals(action.page()) && "PHYSIOTHERAPIST_PROFILE".equals(fromTools.page())) {
+            return fromTools;
+        }
+        if (!fromTools.page().equals(action.page())) {
             return action;
         }
         // Misma pantalla: los datos de la herramienta son los reales y completan los que el modelo omitio.
         if ("PHYSIOTHERAPISTS".equals(action.page())) {
+            return fromTools;
+        }
+        if (fromTools.patientName() != null || ("AGENDA".equals(action.page()) && fromTools.date() != null)) {
             return fromTools;
         }
         boolean sameProfile = action.physiotherapistId() != null
@@ -171,7 +218,8 @@ public class AgentService {
         String wanted = a.specialty() == null ? "" : a.specialty().strip().toUpperCase(Locale.ROOT);
         String specialty = Arrays.stream(Specialty.values()).map(Enum::name).filter(wanted::equals)
                 .findFirst().orElse(null);
-        return new AgentAction(page, a.physiotherapistId(), date, specialty);
+        return new AgentAction(page, a.physiotherapistId(), date, specialty,
+                "PATIENTS".equals(page) ? a.patientName() : null);
     }
 
     static final Set<String> PATIENT_PAGES = Set.of("HOME", "PHYSIOTHERAPISTS", "PHYSIOTHERAPIST_PROFILE",
